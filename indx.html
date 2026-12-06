@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>SLi Desk - Acesso Remoto</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    body {
+      background: #0b0b0e;
+      color: #f3f4f6;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      background: #14141a;
+      border-bottom: 1px solid #2a1216;
+      padding: 10px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .brand {
+      font-weight: 800;
+      letter-spacing: 0.5px;
+      color: #ef4444;
+      font-size: 1.05rem;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      flex: 1;
+      justify-content: flex-end;
+    }
+
+    input, select, button {
+      background: #1d1d26;
+      color: #f9fafb;
+      border: 1px solid #323242;
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 0.85rem;
+    }
+
+    input:focus, select:focus {
+      outline: none;
+      border-color: #ef4444;
+    }
+
+    button {
+      background: #dc2626;
+      border-color: #dc2626;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background: #b91c1c;
+    }
+
+    button.secondary {
+      background: #22222e;
+      border-color: #3a3a4d;
+    }
+
+    button.secondary:hover {
+      background: #2e2e3d;
+    }
+
+    .status {
+      font-size: 0.8rem;
+      padding: 5px 9px;
+      border-radius: 999px;
+      background: #23171b;
+      color: #f87171;
+      border: 1px solid #4c1d24;
+    }
+
+    .status.ok {
+      background: #13251b;
+      color: #4ade80;
+      border-color: #1f4d33;
+    }
+
+    main {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 10px;
+      overflow: hidden;
+    }
+
+    #remoteCanvas {
+      max-width: 100%;
+      max-height: calc(100vh - 80px);
+      background: #050507;
+      border: 1px solid #2b2b38;
+      border-radius: 8px;
+      cursor: crosshair;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">SLi DESK</div>
+    <div class="controls">
+      <input id="wsUrl" type="text" placeholder="ws://192.168.1.10:8765" style="width: 210px;" />
+      <input id="tokenInput" type="password" placeholder="Token da sessão" style="width: 150px;" />
+      <button id="connectBtn">Conectar</button>
+      <button id="disconnectBtn" class="secondary">Desconectar</button>
+
+      <select id="qualitySelect" title="Qualidade JPEG">
+        <option value="40">Qualidade 40%</option>
+        <option value="60" selected>Qualidade 60%</option>
+        <option value="80">Qualidade 80%</option>
+      </select>
+
+      <select id="scaleSelect" title="Escala da tela">
+        <option value="0.5">50% tela</option>
+        <option value="0.75" selected>75% tela</option>
+        <option value="1.0">100% tela</option>
+      </select>
+
+      <button id="fullscreenBtn" class="secondary">Tela Cheia</button>
+      <span id="statusBadge" class="status">Desconectado</span>
+    </div>
+  </header>
+
+  <main>
+    <canvas id="remoteCanvas" width="1280" height="720"></canvas>
+  </main>
+
+  <script>
+    const wsUrlInput = document.getElementById("wsUrl");
+    const tokenInput = document.getElementById("tokenInput");
+    const connectBtn = document.getElementById("connectBtn");
+    const disconnectBtn = document.getElementById("disconnectBtn");
+    const qualitySelect = document.getElementById("qualitySelect");
+    const scaleSelect = document.getElementById("scaleSelect");
+    const fullscreenBtn = document.getElementById("fullscreenBtn");
+    const statusBadge = document.getElementById("statusBadge");
+    const canvas = document.getElementById("remoteCanvas");
+    const ctx = canvas.getContext("2d");
+
+    let ws = null;
+    let isAuthed = false;
+    let lastMoveSend = 0;
+
+    function setStatus(text, ok = false) {
+      statusBadge.textContent = text;
+      statusBadge.classList.toggle("ok", ok);
+    }
+
+    function sendEvent(payload) {
+      if (ws && ws.readyState === WebSocket.OPEN && isAuthed) {
+        ws.send(JSON.stringify(payload));
+      }
+    }
+
+    function getNormalizedCoords(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return { x: 0, y: 0 };
+      const x = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const y = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+      return { x, y };
+    }
+
+    function mapButton(btnCode) {
+      if (btnCode === 2) return "right";
+      if (btnCode === 1) return "middle";
+      return "left";
+    }
+
+    function connect() {
+      const url = wsUrlInput.value.trim();
+      const token = tokenInput.value.trim();
+      if (!url || !token) {
+        alert("Informe a URL WebSocket e o Token exibido no host.py.");
+        return;
+      }
+
+      if (ws) {
+        ws.close();
+      }
+
+      isAuthed = false;
+      setStatus("Conectando...");
+      ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: "auth", token }));
+      };
+
+      ws.onmessage = (event) => {
+        const msg = JSON.parse(event.data);
+        if (msg.type === "auth_ok") {
+          isAuthed = true;
+          setStatus("Conectado", true);
+          sendEvent({
+            type: "settings",
+            quality: Number(qualitySelect.value),
+            scale: Number(scaleSelect.value),
+            fps: 20
+          });
+        } else if (msg.type === "auth_fail") {
+          setStatus("Token inválido");
+          ws.close();
+        } else if (msg.type === "frame") {
+          const img = new Image();
+          img.onload = () => {
+            if (canvas.width !== img.width || canvas.height !== img.height) {
+              canvas.width = img.width;
+              canvas.height = img.height;
+            }
+            ctx.drawImage(img, 0, 0);
+          };
+          img.src = "data:image/jpeg;base64," + msg.data;
+        }
+      };
+
+      ws.onclose = () => {
+        isAuthed = false;
+        setStatus("Desconectado");
+      };
+
+      ws.onerror = () => {
+        setStatus("Erro de conexão");
+      };
+    }
+
+    connectBtn.addEventListener("click", connect);
+    disconnectBtn.addEventListener("click", () => {
+      if (ws) ws.close();
+    });
+
+    qualitySelect.addEventListener("change", () => {
+      sendEvent({ type: "settings", quality: Number(qualitySelect.value) });
+    });
+
+    scaleSelect.addEventListener("change", () => {
+      sendEvent({ type: "settings", scale: Number(scaleSelect.value) });
+    });
+
+    fullscreenBtn.addEventListener("click", () => {
+      if (document.fullscreenElement) {
+        document.exitFullscreen();
+      } else {
+        canvas.requestFullscreen?.();
+      }
+    });
+
+    canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+    canvas.addEventListener("mousemove", (e) => {
+      const now = performance.now();
+      if (now - lastMoveSend < 30) return;
+      lastMoveSend = now;
+      const coords = getNormalizedCoords(e.clientX, e.clientY);
+      sendEvent({ type: "move", x: coords.x, y: coords.y });
+    });
+
+    canvas.addEventListener("mousedown", (e) => {
+      const coords = getNormalizedCoords(e.clientX, e.clientY);
+      sendEvent({
+        type: "mouse_down",
+        x: coords.x,
+        y: coords.y,
+        button: mapButton(e.button)
+      });
+    });
+
+    canvas.addEventListener("mouseup", (e) => {
+      const coords = getNormalizedCoords(e.clientX, e.clientY);
+      sendEvent({
+        type: "mouse_up",
+        x: coords.x,
+        y: coords.y,
+        button: mapButton(e.button)
+      });
+    });
+
+    canvas.addEventListener("dblclick", (e) => {
+      const coords = getNormalizedCoords(e.clientX, e.clientY);
+      sendEvent({
+        type: "double_click",
+        x: coords.x,
+        y: coords.y,
+        button: mapButton(e.button)
+      });
+    });
+
+    canvas.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      sendEvent({ type: "scroll", dy: e.deltaY });
+    }, { passive: false });
+
+    window.addEventListener("keydown", (e) => {
+      if (!isAuthed) return;
+      if (document.activeElement === wsUrlInput || document.activeElement === tokenInput) return;
+      e.preventDefault();
+      sendEvent({ type: "key_down", key: e.key });
+    });
+
+    window.addEventListener("keyup", (e) => {
+      if (!isAuthed) return;
+      if (document.activeElement === wsUrlInput || document.activeElement === tokenInput) return;
+      e.preventDefault();
+      sendEvent({ type: "key_up", key: e.key });
+    });
+  </script>
+</body>
+</html>
